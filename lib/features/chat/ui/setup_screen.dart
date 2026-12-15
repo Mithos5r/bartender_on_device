@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_edge_ai/flutter_edge_ai.dart';
 
 import '../../../core/model/model_service.dart';
@@ -70,6 +70,14 @@ class _SetupScreenState extends State<SetupScreen> {
       );
       if (!mounted) return;
       await _loadModel();
+    } on ModelDownloadStalledException {
+      if (!mounted) return;
+      setState(() {
+        _status = SetupStatus.error;
+        _errorMessage =
+            'La descarga se ha quedado sin respuesta. Revisa tu conexión '
+            '(o desactiva la VPN) y pulsa "Reintentar descarga".';
+      });
     } on DownloadException catch (e) {
       if (!mounted) return;
       setState(() {

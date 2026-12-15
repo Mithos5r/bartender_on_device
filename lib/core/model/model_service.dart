@@ -1,6 +1,23 @@
+import 'dart:async';
+
 import 'package:flutter_edge_ai/flutter_edge_ai.dart';
 
 import 'model_config.dart';
+
+/// Thrown when a model download stops reporting progress for too long.
+///
+/// iOS can keep a stalled HTTP/3/QUIC request alive inside `URLSession` for
+/// hours without surfacing an error to Dart. The watchdog in
+/// [ModelService.downloadModel] turns that silent stall into a recoverable
+/// error so the UI can offer a retry.
+class ModelDownloadStalledException implements Exception {
+  const ModelDownloadStalledException();
+
+  @override
+  String toString() =>
+      'La descarga se ha quedado sin respuesta. Revisa la conexión o '
+      'desactiva la VPN e inténtalo de nuevo.';
+}
 
 /// Owns the model lifecycle: detection, download, loading into memory and the
 /// `InferenceChat` used to stream responses.
@@ -17,8 +34,15 @@ class ModelService {
   /// [ModelConfig] to target a different model.
   ModelConfig config = kDefaultModel;
 
+  /// How long the download may go without a progress event before it is
+  /// considered stalled and cancelled.
+  static const Duration _downloadStallTimeout = Duration(seconds: 120);
+
   InferenceModel? _model;
   InferenceChat? _chat;
+
+  Timer? _downloadWatchdog;
+  bool _downloadStalled = false;
 
   InferenceModel? get model => _model;
   InferenceChat? get chat => _chat;
@@ -32,13 +56,46 @@ class ModelService {
     required void Function(int progress) onProgress,
     String? huggingFaceToken,
   }) async {
-    await FlutterEdgeAi.installModel(
-          modelType: config.modelType,
-          fileType: config.fileType,
-        )
-        .fromNetwork(config.url, token: huggingFaceToken)
-        .withProgress(onProgress)
-        .install();
+    final cancelToken = CancelToken();
+    _downloadStalled = false;
+
+    void armWatchdog() {
+      _downloadWatchdog?.cancel();
+      _downloadWatchdog = Timer(_downloadStallTimeout, () {
+        _downloadStalled = true;
+        cancelToken.cancel(
+          'No download progress for ${_downloadStallTimeout.inSeconds}s',
+        );
+      });
+    }
+
+    // The native downloader can retry a dead connection internally for hours
+    // without emitting a progress event. Arm the watchdog before enqueueing
+    // and reset it on every progress event.
+    armWatchdog();
+
+    try {
+      await FlutterEdgeAi.installModel(
+            modelType: config.modelType,
+            fileType: config.fileType,
+          )
+          .fromNetwork(config.url, token: huggingFaceToken)
+          .withProgress((progress) {
+            armWatchdog();
+            onProgress(progress);
+          })
+          .withCancelToken(cancelToken)
+          .install();
+    } catch (_) {
+      if (_downloadStalled) {
+        throw const ModelDownloadStalledException();
+      }
+      rethrow;
+    } finally {
+      _downloadWatchdog?.cancel();
+      _downloadWatchdog = null;
+      _downloadStalled = false;
+    }
   }
 
   Future<InferenceModel> loadModel({PreferredBackend? preferredBackend}) async {
@@ -53,7 +110,7 @@ class ModelService {
     if (_model == null) {
       throw StateError('Model not loaded. Call loadModel() first.');
     }
-    _chat = await _model!.createChat(
+    _chat = await _model!.openChat(
       systemInstruction: systemInstruction,
       modelType: config.modelType,
       maxOutputTokens: config.maxOutputTokens,

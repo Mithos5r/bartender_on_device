@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../core/model/model_service.dart';
 import '../features/chat/ui/chat_screen.dart';
@@ -16,6 +16,12 @@ class BartenderApp extends StatelessWidget {
       theme: AppTheme.dark(),
       darkTheme: AppTheme.dark(),
       themeMode: ThemeMode.dark,
+      // flutter_markdown_plus still imports the legacy material.dart; bridge
+      // its Theme/MaterialLocalizations lookups to the new material_ui theme.
+      // material_ui 1.12 marks the bridge as temporary but has no replacement.
+      builder: (context, child) =>
+          // ignore: deprecated_member_use
+          MaterialUiCompatibilityBridge(child: child!),
       home: const _Bootstrap(),
     );
   }
