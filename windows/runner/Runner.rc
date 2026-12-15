@@ -93,7 +93,7 @@ BEGIN
             VALUE "FileDescription", "Bartender On Device" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "bartender_on_device" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 dev.mithos5r. All rights reserved." "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Mithos5r. All rights reserved." "\0"
             VALUE "OriginalFilename", "bartender_on_device.exe" "\0"
             VALUE "ProductName", "Bartender On Device" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
