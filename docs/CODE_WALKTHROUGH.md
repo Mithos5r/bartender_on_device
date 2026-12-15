@@ -61,11 +61,14 @@ MaterialApp(
   theme: AppTheme.dark(),
   darkTheme: AppTheme.dark(),
   themeMode: ThemeMode.dark,
+  builder: (context, child) =>
+      MaterialUiCompatibilityBridge(child: child!),
   home: const _Bootstrap(),
 )
 ```
 
-`_Bootstrap` es un `StatefulWidget` que en `initState` comprueba si el modelo está instalado y elige pantalla:
+- El `builder` adapta el `ThemeData` de `material_ui` al `ThemeData` legacy que espera `flutter_markdown_plus` (que todavía importa `package:flutter/material.dart`).
+- `_Bootstrap` es un `StatefulWidget` que en `initState` comprueba si el modelo está instalado y elige pantalla:
 
 ```dart
 final installed = await ModelService.instance.isModelInstalled();
@@ -109,21 +112,44 @@ class ModelService {
   ModelConfig config = kDefaultModel;                // por defecto: GemmaModel
   InferenceModel? _model;
   InferenceChat? _chat;
+
+  static const _downloadStallTimeout = Duration(seconds: 120);
+  Timer? _downloadWatchdog;
+  bool _downloadStalled = false;
 ```
 
 **Descarga** (builder fluido de la API, leyendo del `config`):
 
 ```dart
+final cancelToken = CancelToken();
+
+void armWatchdog() {
+  _downloadWatchdog?.cancel();
+  _downloadWatchdog = Timer(const Duration(seconds: 120), () {
+    _downloadStalled = true;
+    cancelToken.cancel('No download progress for 120s');
+  });
+}
+
+armWatchdog();
+
 await FlutterEdgeAi.installModel(
       modelType: config.modelType,
       fileType: config.fileType,
     )
     .fromNetwork(config.url, token: huggingFaceToken)
-    .withProgress(onProgress)
+    .withProgress((progress) {
+      armWatchdog();
+      onProgress(progress);
+    })
+    .withCancelToken(cancelToken)
     .install();
 ```
 
 - `.withProgress(onProgress)` reporta 0–100 para la barra de progreso.
+- El watchdog de 120 s se reinicia con **cada** evento de progreso (no solo cuando cambia el porcentaje entero); si el stream nativo se queda mudo, cancela la tarea.
+- `.withCancelToken(cancelToken)` aborta la descarga nativa y hace que `install()` lance `DownloadCancelledException`.
+- Si la cancelación vino del watchdog, `downloadModel()` traduce la excepción a `ModelDownloadStalledException`; si fue una cancelación normal, relanza `DownloadCancelledException`.
 - `token` es opcional (solo modelos restringidos de Hugging Face).
 
 **Carga + chat**:
@@ -134,7 +160,7 @@ _model = await FlutterEdgeAi.getActiveModel(
   preferredBackend: preferredBackend ?? config.preferredBackend,
 );
 
-_chat = await _model!.createChat(
+_chat = await _model!.openChat(
   systemInstruction: systemInstruction,   // lo pasa el llamador (persona de la app)
   modelType: config.modelType,
   maxOutputTokens: config.maxOutputTokens,
@@ -142,6 +168,7 @@ _chat = await _model!.createChat(
 );
 ```
 
+- `openChat()` sustituye al antiguo `createChat()` (deprecado en `flutter_edge_ai` 2.8); el chat se cierra explícitamente en `resetChat()` y `dispose()`.
 - `preferredBackend` → intenta GPU; el engine hace fallback a CPU si no hay aceleración (ver TROUBLESHOOTING).
 - `systemInstruction` → la persona/reglas las recibe **como parámetro**, porque son del dominio de la app, no del modelo. Los llamadores (`ChatController`, `SetupScreen`) pasan `cocktailSystemPrompt`.
 - `topK: 1` → decodificación *greedy* (determinista).
@@ -342,6 +369,10 @@ await _storage.saveHistory(persistable);
 - `_loadModel()`: carga el modelo, crea el chat y navega al chat.
 - Manejo de error específico:
   ```dart
+  } on ModelDownloadStalledException {
+    _errorMessage =
+        'La descarga se ha quedado sin respuesta. Revisa tu conexión '
+        '(o desactiva la VPN) y pulsa "Reintentar descarga".';
   } on DownloadException catch (e) {
     _errorMessage = e.error.toUserMessage();   // mensaje legible para el usuario
   } catch (e) {
@@ -365,6 +396,7 @@ Todos en `features/chat/ui/widgets/`.
 
 ### `message_bubble.dart`
 - Renderiza el mensaje con `MarkdownBody` (de `flutter_markdown_plus`), con un `MarkdownStyleSheet` a medida que respeta el color de texto según rol (usuario/assistant).
+- `MarkdownStyleSheet.fromTheme()` se construye con el `Theme` legacy que expone `MaterialUiCompatibilityBridge`; el resto del widget usa el `Theme` moderno de `material_ui`.
 - Burbuja alineada a la derecha (usuario) o izquierda (asistente), con esquinas asimétricas.
 - Si el texto está vacío y en streaming, muestra `…`.
 - Si `message.isError`, muestra un encabezado "Error".
@@ -397,7 +429,7 @@ Todos en `features/chat/ui/widgets/`.
 | `ModelType.gemma4` | Identifica la familia Gemma 4 |
 | `PreferredBackend.gpu` | Pista de backend (con fallback a CPU) |
 | `WebStorageMode.streaming` | Modo de almacenamiento en web |
-| `InferenceModel` | Modelo cargado; `createChat()` produce un `InferenceChat` |
+| `InferenceModel` | Modelo cargado; `openChat()` produce un `InferenceChat` |
 | `InferenceChat` | Sesión de conversación con contexto |
 | `Message.text(text:, isUser:)` | Mensaje de entrada al chat |
 | `TextResponse` | Evento de streaming con un `.token` |

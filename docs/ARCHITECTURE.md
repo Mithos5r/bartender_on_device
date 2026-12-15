@@ -17,12 +17,14 @@ Stack técnico:
 
 | Capa | Tecnología |
 | --- | --- |
-| UI / app | Flutter (Material 3, tema oscuro) |
+| UI / app | Flutter + `material_ui` 1.12 (Material 3, tema oscuro) |
 | Runtime LLM | `flutter_edge_ai` + `flutter_edge_ai_litertlm` (LiteRT LM) |
 | Modelo | `gemma-4-E2B-it.litertlm` (`ModelType.gemma4`) |
 | Persistencia | `shared_preferences` |
 | Markdown | `flutter_markdown_plus` |
 | Enlaces | `url_launcher` |
+
+La UI importa `package:material_ui/material_ui.dart`. Como `flutter_markdown_plus` aún usa `package:flutter/material.dart`, `MaterialApp.builder` envuelve la app en `MaterialUiCompatibilityBridge` para que el render Markdown encuentre `ThemeData` y `MaterialLocalizations` legacy.
 
 ---
 
@@ -183,13 +185,15 @@ stateDiagram-v2
 | Método | Qué hace | Notas |
 | --- | --- | --- |
 | `isModelInstalled()` | Consulta si el archivo existe en disco | Vía `FlutterEdgeAi.isModelInstalled`, usando `config.fileName` |
-| `downloadModel()` | Descarga el `.litertlm` con progreso y token opcional | Builder `installModel(...).fromNetwork(...).withProgress(...)` |
+| `downloadModel()` | Descarga el `.litertlm` con progreso y token opcional | Builder `installModel(...).fromNetwork(...).withCancelToken(...).withProgress(...)`; watchdog de 120 s sin progreso → `ModelDownloadStalledException` |
 | `loadModel()` | Carga el modelo en memoria y devuelve `InferenceModel` | Backend `config.preferredBackend` (`gpu`, con fallback) |
 | `createChat({systemInstruction})` | Crea el `InferenceChat` con la instrucción recibida | `config.topK` (1, greedy) y `config.maxOutputTokens` |
 | `sendMessageStream()` | Añade el prompt y hace streaming de tokens | `async*` sobre `TextResponse` |
 | `cancel()` | Detiene la generación en curso | `stopGeneration()` |
 | `resetChat()` | Cierra el chat y lo pone a `null` | Se usa al "Borrar conversación" |
 | `dispose()` | Cierra chat y modelo | Se llama al desmontar el `ChatController` |
+
+**Watchdog de descarga**: `downloadModel()` crea un `CancelToken` y un `Timer` de 120 s que se reinicia con cada evento de progreso. Si el stream nativo se queda mudo (por ejemplo, iOS reintentando HTTP/3 contra una VPN), cancela la tarea y lanza `ModelDownloadStalledException`; `SetupScreen` lo traduce a un estado `error` con botón de reintento. Evita el cuelgue indefinido en `Waiting for download completion...`.
 
 **Por qué `topK: 1`**: se elige decodificación *greedy* (siempre el token más probable) para respuestas deterministas y coherentes en recetas. **Por qué `maxOutputTokens`**: acota la longitud para no agotar el contexto (`contextTokens`) ni bloquear el dispositivo. Ambos son parte de la config del modelo, no del servicio.
 

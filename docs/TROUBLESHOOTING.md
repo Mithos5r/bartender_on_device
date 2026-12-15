@@ -81,16 +81,16 @@ Esto borra el contenedor de la app (incluido el modelo descargado), los datos de
 
 **Causa**: el archivo nativo `gemma-4-E2B-it.litertlm` **no se ejecuta en el navegador**. Web requiere un export dedicado `-web.litertlm` del modelo.
 
-**Estado**: el setup web (módulos `cache_api.js`, `opfs_helper.js`, `@litert-lm/core` en `web/index.html`) está cableado, pero la generación web necesita ese export web del modelo. Ver README → _Web note_.
+**Estado**: el setup web (módulos `cache_api.js`, `opfs_helper.js`, `@litert-lm/core` **0.20.0** en `web/index.html`, con `window.litertLm = m;`) está cableado, pero la generación web necesita ese export web del modelo. Ver README → _Web note_.
 
 ---
 
 ## 7. Errores de build / versiones de SDK
 
-- **Dart/Flutter**: las dependencias `flutter_edge_ai ^2.4.1` y `flutter_edge_ai_litertlm ^1.15.0` requieren Dart `>=3.12.0` y Flutter `>=3.44.0`. `pubspec.lock` puede exigir Flutter `>=3.47.0`. Si `flutter pub get` falla, ejecuta `flutter --version` y actualiza con `flutter upgrade`.
+- **Dart/Flutter**: `flutter_edge_ai ^2.8.0` y `flutter_edge_ai_litertlm ^1.22.1` requieren Dart `>=3.12.0` y Flutter `>=3.44.0`; `material_ui ^1.12.0` requiere Dart `>=3.13.0` y Flutter `>=3.47.0`. Si `flutter pub get` falla, ejecuta `flutter --version` y actualiza con `flutter upgrade`.
 - **Android**: `minSdk = 30`, solo `arm64-v8a`.
-- **iOS**: deployment target `16.0`.
-- **macOS**: el `Podfile` incluye un `post_install` de LiteRT-LM y `Release.entitlements` necesita `com.apple.security.cs.disable-library-validation`.
+- **iOS**: deployment target `16.0`. Los plugins se integran con **Swift Package Manager**; no hay `Podfile` ni hace falta `pod install`.
+- **macOS**: deployment target `14.0` (lo exige `flutter_edge_ai_litertlm` 1.22); ya no necesita la fase de staging de LiteRT-LM. `Release.entitlements` sigue necesitando `com.apple.security.cs.disable-library-validation`.
 
 Diagnóstico general:
 
@@ -98,3 +98,72 @@ Diagnóstico general:
 flutter doctor -v
 flutter clean && flutter pub get
 ```
+
+---
+
+## 8. La descarga se queda atascada en "Waiting for download completion..."
+
+**Síntoma**: la primera descarga del modelo (≈ 2.59 GB) se queda en `🔵 Waiting for download completion...` y no avanza, aunque la app siga abierta. Es más probable tras borrar y reinstalar la app en el simulador.
+
+**Causa**: iOS está intentando descargar de Hugging Face por **HTTP/3 (QUIC)** y la conexión se queda sin datos (`NSURLErrorDomain -1001`, `HTTP load failed, 0/0 bytes`). `URLSession` reintenta internamente y no entrega el fallo a Dart; además, `background_downloader` tiene un `resourceTimeout` de 4 h por defecto, así que la UI puede esperar indefinidamente. Es frecuente con **VPN**, MTU poco habituales o redes que no dejan pasar QUIC. Por HTTP/2 la misma URL funciona.
+
+**Workaround inmediato**:
+
+1. Cierra la app.
+2. Desactiva la VPN o cambia de red (hotspot del móvil, otra Wi-Fi).
+3. Reinicia el simulador:
+   ```bash
+   xcrun simctl shutdown <DEVICE_ID>
+   xcrun simctl boot <DEVICE_ID>
+   ```
+4. Vuelve a ejecutar la app y pulsa **Reintentar descarga**.
+
+Si el simulador sigue con estado raro, `xcrun simctl erase <DEVICE_ID>` lo limpia por completo (borra todos los datos del simulador).
+
+**Comportamiento actual de la app**: `ModelService.downloadModel()` arma un watchdog de **120 s** que se reinicia con cada evento de progreso. Si no hay progreso en ese tiempo, cancela la descarga con `CancelToken` y lanza `ModelDownloadStalledException`; la pantalla de setup muestra el error y el botón **Reintentar descarga**. Esto no evita el problema de red, pero evita el cuelgue infinito.
+
+---
+
+## 9. Tras borrar y reinstalar la app: "already in progress" / TaskStatus.canceled
+
+**Síntoma**: en el log aparece:
+
+```text
+Task ... already in progress, attaching to existing...
+TaskStatusUpdate (existing): TaskStatus.canceled
+```
+
+y después se reintenta la descarga.
+
+**Causa**: al borrar la app, iOS elimina el contenedor de datos pero puede conservar durante un tiempo la sesión background de `nsurlsessiond` asociada al bundle ID. Al volver a instalar, `flutter_edge_ai`/`background_downloader` se enganchan a esa tarea antigua, la ven cancelada y reencolan una nueva. Es un comportamiento esperado del reintento, no un fallo de la app.
+
+**Qué hacer**: normalmente no hay que hacer nada; el reintento continúa solo. Si la descarga no arranca, aplica el workaround de la sección 8 (red/VPN + reinicio del simulador) o borra el simulador con `xcrun simctl erase <DEVICE_ID>`.
+
+---
+
+## 10. Warning de CocoaPods aunque todos los plugins son Swift Packages
+
+**Síntoma**: al ejecutar en iOS aparece:
+
+> All plugins found for ios are Swift Packages, but your project still has CocoaPods integration...
+
+**Causa**: el proyecto ya usa la integración SPM de Flutter (`FlutterGeneratedPluginSwiftPackage`), pero quedaban restos de CocoaPods (`ios/Podfile`, `ios/Podfile.lock`, `ios/Pods/` e includes a `Pods-Runner.*.xcconfig` en `ios/Flutter/Debug.xcconfig` y `Release.xcconfig`). El warning es benigno: no rompe el build, pero añade tiempo y ruido.
+
+**Solución aplicada**:
+
+```bash
+cd ios
+pod deintegrate
+rm -rf Pods Podfile Podfile.lock
+```
+
+Después se quitaron los `#include?` de Pods de `Debug.xcconfig` y `Release.xcconfig`, y se eliminó la referencia `Pods/Pods.xcodeproj` de `Runner.xcworkspace/contents.xcworkspacedata`. Para verificar:
+
+```bash
+cd ..
+flutter clean
+flutter pub get
+flutter run
+```
+
+El warning debe desaparecer. Si vuelve a aparecer, revisa que no se haya regenerado un `ios/Podfile`.
